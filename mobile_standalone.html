@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>10分钟建议 · 单独版</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#1a1a2e;color:#eee;min-height:100vh;padding:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;}
+h1{font-size:1rem;color:#888;margin-bottom:8px;}
+.price{font-size:1.3rem;color:#0cf;margin-bottom:6px;}
+.signal{font-size:2rem;font-weight:bold;margin:12px 0;}
+.signal.buy-up{color:#0f8;}
+.signal.buy-down{color:#f85;}
+.signal.none{color:#888;}
+.note{font-size:0.9rem;color:#888;margin-top:6px;}
+.time{font-size:0.8rem;color:#666;margin-top:16px;}
+.loading{color:#888;}
+.err{color:#f66;}
+.tip{font-size:0.75rem;color:#555;margin-top:24px;text-align:center;max-width:280px;}
+.sound-btn{font-size:0.8rem;color:#0cf;margin-top:12px;cursor:pointer;padding:6px 12px;border:1px solid #0cf;border-radius:6px;}
+</style>
+</head>
+<body>
+<h1>币安事件合约 · 10分钟涨跌（单独版）</h1>
+<div id="price" class="price">--</div>
+<div id="signal" class="signal none">加载中…</div>
+<div id="note" class="note"></div>
+<div id="time" class="time"></div>
+<div id="soundBtn" class="sound-btn">🔔 点击开启信号提示音</div>
+<p class="tip">出现买涨/买跌时会响 3 声。部分手机需先点击上方「开启提示音」并允许媒体声音。</p>
+<script>
+(function(){
+  var BB_PERIOD = 26, BB_STD = 2, RSI_PERIOD = 14, RSI_OVER = 70, RSI_UNDER = 30;
+  var MACD_FAST = 12, MACD_SLOW = 26, MACD_SIGNAL = 9;
+  var LOOKBACK = 25, SWING_L = 3, SWING_R = 1;
+  var lastSignal = null;
+  var soundEnabled = false;
+  var audioCtx = null;
+
+  function beep() {
+    if (!soundEnabled || !window.AudioContext && !window.webkitAudioContext) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      var osc = audioCtx.createOscillator();
+      var gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.25, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+      osc.start(audioCtx.currentTime);
+      osc.stop(audioCtx.currentTime + 0.2);
+    } catch (e) {}
+  }
+  function playSignalSound() {
+    beep();
+    setTimeout(beep, 120);
+    setTimeout(beep, 240);
+  }
+  document.getElementById('soundBtn').onclick = function() {
+    soundEnabled = true;
+    this.textContent = '🔔 提示音已开（有信号会响）';
+    this.style.color = '#0f8';
+    playSignalSound();
+  };
+
+  function sma(arr, period) {
+    var out = [], i, sum;
+    for (i = 0; i < arr.length; i++) {
+      if (i < period - 1) { out.push(NaN); continue; }
+      sum = 0;
+      for (var j = i - period + 1; j <= i; j++) sum += arr[j];
+      out.push(sum / period);
+    }
+    return out;
+  }
+  function std(arr, period) {
+    var out = [], i, j, m, v, s;
+    for (i = 0; i < arr.length; i++) {
+      if (i < period - 1) { out.push(NaN); continue; }
+      m = 0;
+      for (j = i - period + 1; j <= i; j++) m += arr[j];
+      m /= period;
+      v = 0;
+      for (j = i - period + 1; j <= i; j++) v += (arr[j] - m) * (arr[j] - m);
+      s = Math.sqrt(v / period) || 1e-10;
+      out.push(s);
+    }
+    return out;
+  }
+  function ema(arr, period) {
+    var out = [], i, a = 2 / (period + 1), sum;
+    for (i = 0; i < arr.length; i++) {
+      if (i < period - 1) { out.push(NaN); continue; }
+      if (i === period - 1) {
+        sum = 0;
+        for (var j = 0; j < period; j++) sum += arr[j];
+        out.push(sum / period);
+        continue;
+      }
+      out.push(a * arr[i] + (1 - a) * out[out.length - 1]);
+    }
+    return out;
+  }
+  function macd(close) {
+    var ema12 = ema(close, MACD_FAST), ema26 = ema(close, MACD_SLOW);
+    var dif = [], i, k, a9 = 2 / (MACD_SIGNAL + 1);
+    for (i = 0; i < close.length; i++) {
+      if (isNaN(ema12[i]) || isNaN(ema26[i])) dif.push(NaN);
+      else dif.push(ema12[i] - ema26[i]);
+    }
+    var firstDifIdx = MACD_SLOW - 1;
+    var deaArr = [];
+    for (i = 0; i < dif.length; i++) {
+      if (i < firstDifIdx + MACD_SIGNAL - 1) { deaArr.push(NaN); continue; }
+      if (i === firstDifIdx + MACD_SIGNAL - 1) {
+        var sum = 0;
+        for (k = firstDifIdx; k <= i; k++) sum += dif[k];
+        deaArr.push(sum / MACD_SIGNAL);
+        continue;
+      }
+      var prev = deaArr[i - 1];
+      deaArr.push(a9 * dif[i] + (1 - a9) * prev);
+    }
+    return { dif: dif, dea: deaArr };
+  }
+  function rsi(close) {
+    var out = [], i, g, l, ag = 0, al = 0, d, rs;
+    for (i = 0; i < close.length; i++) {
+      if (i === 0) { out.push(NaN); continue; }
+      d = close[i] - close[i - 1];
+      g = d > 0 ? d : 0;
+      l = d < 0 ? -d : 0;
+      ag = (ag * (RSI_PERIOD - 1) + g) / RSI_PERIOD;
+      al = (al * (RSI_PERIOD - 1) + l) / RSI_PERIOD;
+      if (al < 1e-10) al = 1e-10;
+      rs = ag / al;
+      out.push(100 - 100 / (1 + rs));
+    }
+    return out;
+  }
+  function swingHighs(high, left, right) {
+    var h = [], i, j, ok;
+    for (i = left; i < high.length - right; i++) {
+      ok = true;
+      for (j = i - left; j <= i + right; j++) if (high[j] > high[i]) ok = false;
+      if (ok) h.push(i);
+    }
+    return h;
+  }
+  function swingLows(low, left, right) {
+    var l = [], i, j, ok;
+    for (i = left; i < low.length - right; i++) {
+      ok = true;
+      for (j = i - left; j <= i + right; j++) if (low[j] < low[i]) ok = false;
+      if (ok) l.push(i);
+    }
+    return l;
+  }
+  function topDiv(high, rsiArr, start, end) {
+    var h = high.slice(start, end), r = rsiArr.slice(start, end);
+    var sh = swingHighs(h, SWING_L, SWING_R);
+    if (sh.length < 2) return false;
+    var i1 = sh[sh.length - 2], i2 = sh[sh.length - 1];
+    return h[i2] > h[i1] && r[i2] < r[i1];
+  }
+  function bottomDiv(low, rsiArr, start, end) {
+    var l = low.slice(start, end), r = rsiArr.slice(start, end);
+    var sl = swingLows(l, SWING_L, SWING_R);
+    if (sl.length < 2) return false;
+    var i1 = sl[sl.length - 2], i2 = sl[sl.length - 1];
+    return l[i2] < l[i1] && r[i2] > r[i1];
+  }
+  function computeSignal(klines) {
+    var close = klines.map(function(k){ return parseFloat(k[4]); });
+    var high = klines.map(function(k){ return parseFloat(k[2]); });
+    var low = klines.map(function(k){ return parseFloat(k[3]); });
+    var n = close.length;
+    if (n < BB_PERIOD + 5) return { signal: null, price: close[n-1], note: '数据不足' };
+    var mid = sma(close, BB_PERIOD), stdArr = std(close, BB_PERIOD);
+    var upper = [], lower = [];
+    for (var i = 0; i < n; i++) {
+      upper.push(mid[i] + BB_STD * stdArr[i]);
+      lower.push(mid[i] - BB_STD * stdArr[i]);
+    }
+    var rsiArr = rsi(close);
+    var macdRes = macd(close);
+    var difArr = macdRes.dif, deaArr = macdRes.dea;
+    var i = n - 1;
+    var curC = close[i], curU = upper[i], curL = lower[i], curR = rsiArr[i];
+    var curDif = difArr[i], curDea = deaArr[i];
+    if (isNaN(curU) || isNaN(curR)) return { signal: null, price: curC, note: '计算中' };
+    var upperBreak = curC >= curU, lowerBreak = curC <= curL;
+    var overbought = curR >= RSI_OVER, oversold = curR <= RSI_UNDER;
+    var start = Math.max(0, n - LOOKBACK);
+    var topD = topDiv(high, rsiArr, start, n);
+    var botD = bottomDiv(low, rsiArr, start, n);
+    var macdValid = !isNaN(curDif) && !isNaN(curDea);
+    var macdBearish = macdValid && curDif < curDea;
+    var macdBullish = macdValid && curDif > curDea;
+    var sig = null;
+    if (upperBreak && (overbought || topD) && macdBearish) sig = 'buy_down';
+    else if (lowerBreak && (oversold || botD) && macdBullish) sig = 'buy_up';
+    return { signal: sig, price: curC, rsi: curR, note: '' };
+  }
+  function fetchKlines(interval, limit) {
+    var url = 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=' + interval + '&limit=' + limit;
+    return fetch(url).then(function(r){ return r.json(); });
+  }
+  function run() {
+    var priceEl = document.getElementById('price');
+    var signalEl = document.getElementById('signal');
+    var noteEl = document.getElementById('note');
+    var timeEl = document.getElementById('time');
+    function show(msg, note, sig, price) {
+      priceEl.textContent = price != null ? '价 ' + price.toFixed(2) : '--';
+      signalEl.textContent = msg;
+      signalEl.className = 'signal ' + (sig === 'buy_up' ? 'buy-up' : sig === 'buy_down' ? 'buy-down' : 'none');
+      noteEl.textContent = note || '';
+      timeEl.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false }) + ' 更新';
+    }
+    function showErr(e) {
+      signalEl.textContent = e || '网络错误';
+      signalEl.className = 'signal err';
+      noteEl.textContent = '60秒后重试';
+      timeEl.textContent = '';
+    }
+    fetchKlines('1m', 80).then(function(arr) {
+      var r1 = computeSignal(arr);
+      var sig = r1.signal;
+      var price = r1.price;
+      var msg = sig === 'buy_down' ? '买跌' : sig === 'buy_up' ? '买涨' : '无';
+      var note = sig ? '1m' : '1m无信号';
+      if (sig && sig !== lastSignal && soundEnabled) playSignalSound();
+      lastSignal = sig;
+      show(msg, note, sig, price);
+    }).catch(function(e) {
+      showErr(e && e.message ? e.message : '请求失败');
+    });
+  }
+  run();
+  setInterval(run, 60000);
+})();
+</script>
+</body>
+</html>
